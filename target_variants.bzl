@@ -11,7 +11,7 @@ targets = [
     "vienna",
     "lahaina",
     "shikra",
-    "shikra_tiny_32go",
+    "shikra_tiny",
     "shikra_64go"
 ]
 
