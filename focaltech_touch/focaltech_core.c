@@ -2883,8 +2883,54 @@ static int fts_ts_probe_entry(struct fts_ts_data *ts_data)
 
 #ifndef CONFIG_ARCH_QTI_VM
 	if (ts_data->pdata->type == _FT8726) {
-		atomic_set(&ts_data->delayed_vm_probe_pending, 1);
-		ts_data->suspended = true;
+		/* Mirror ST FTS design to fix race with early display modeset:
+		 *
+		 * Original design: skip probe entirely, wait for
+		 * DRM_PANEL_EVENT_UNBLANK to do full probe + register IRQ.
+		 * Problem: if UNBLANK fires before this driver loads (e.g.
+		 * qcarcam_edrm_rvc without -noDisplay), the event is missed
+		 * and the IRQ is never registered.
+		 *
+		 * New design (matching ST FTS):
+		 * - Probe immediately: register IRQ, then disable it.
+		 * - UNBLANK -> fts_ts_resume() -> fts_irq_enable().
+		 * - Idempotent: even if early UNBLANK was missed, the next
+		 *   UNBLANK (SurfaceFlinger) still enables IRQ correctly.
+		 *
+		 * Pre-check: read a single register before attempting full
+		 * probe. FT8726 is TDDI with no independent power supply —
+		 * it only responds when the display panel is ON. This avoids
+		 * the 2-second retry timeout in fts_get_ic_information() on
+		 * every normal boot where the panel is still OFF.
+		 *
+		 * If probe fails (IC not powered, panel still OFF), fall back
+		 * to the original deferred path and wait for UNBLANK.
+		 */
+		u8 chip_id = 0;
+		bool ic_ready = (fts_read_reg(FTS_REG_CHIP_ID, &chip_id) >= 0)
+				&& (chip_id != 0x0);
+
+		if (!ic_ready) {
+			FTS_INFO("FT8726 probe deferred: IC not powered (panel OFF), waiting for DRM_PANEL_EVENT_UNBLANK");
+			atomic_set(&ts_data->delayed_vm_probe_pending, 1);
+			ts_data->suspended = true;
+		} else {
+			FTS_INFO("FT8726 IC responding (chip_id=0x%02x), attempting immediate probe", chip_id);
+			ret = fts_ts_probe_delayed(ts_data);
+			if (ret) {
+				FTS_ERROR("FT8726 probe failed ret=%d, deferring to DRM_PANEL_EVENT_UNBLANK", ret);
+				atomic_set(&ts_data->delayed_vm_probe_pending, 1);
+				ts_data->suspended = true;
+				ret = 0;
+			} else {
+				/* IRQ registered. Disable it now like ST FTS does —
+				 * fts_ts_resume() on UNBLANK will re-enable it.
+				 */
+				fts_irq_disable();
+				ts_data->suspended = true;
+				FTS_INFO("FT8726 probe done: IRQ registered and disabled, waiting for UNBLANK to enable");
+			}
+		}
 	} else {
 		ret = fts_ts_probe_delayed(ts_data);
 		if (ret) {
