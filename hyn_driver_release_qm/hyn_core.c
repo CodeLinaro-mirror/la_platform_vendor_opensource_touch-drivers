@@ -64,6 +64,81 @@ static int hyn_check_ic(struct hyn_ts_data *ts_data)
     return 0;
 }
 
+#if !defined(CONFIG_FB) && defined(CONFIG_DRM) && defined(CONFIG_DRM_PANEL)
+static int hyn_check_dt(struct device_node *np, struct drm_panel **active_panel)
+{
+	int i;
+	int count;
+	struct device_node *node;
+	struct drm_panel *panel;
+
+	count = of_count_phandle_with_args(np, "panel", NULL);
+	if (count <= 0) {
+		HYN_INFO("no panel in dts, skip panel check");
+		return 0;
+	}
+
+	for (i = 0; i < count; i++) {
+		node = of_parse_phandle(np, "panel", i);
+		panel = of_drm_find_panel(node);
+		of_node_put(node);
+		if (!IS_ERR(panel)) {
+			*active_panel = panel;
+			return 0;
+		}
+	}
+
+	return PTR_ERR(panel);
+}
+
+static int hyn_check_default_tp(struct device_node *dt, const char *prop)
+{
+	const char **active_tp = NULL;
+	int count, tmp, score = 0;
+	const char *active;
+	int ret, i;
+
+	count = of_property_count_strings(dt->parent, prop);
+	if (count <= 0 || count > 3)
+		return -ENODEV;
+
+	active_tp = kcalloc(count, sizeof(char *), GFP_KERNEL);
+	if (!active_tp) {
+		HYN_ERROR("active_tp alloc failed");
+		return -ENOMEM;
+	}
+
+	ret = of_property_read_string_array(dt->parent, prop,
+			active_tp, count);
+	if (ret < 0) {
+		HYN_ERROR("fail to read %s %d", prop, ret);
+		ret = -ENODEV;
+		goto out;
+	}
+
+	for (i = 0; i < count; i++) {
+		active = active_tp[i];
+		if (active != NULL) {
+			tmp = of_device_is_compatible(dt, active);
+			if (tmp > 0) {
+				score++;
+				break;
+			}
+		}
+	}
+
+	if (score <= 0) {
+		HYN_ERROR("not match this driver");
+		ret = -ENODEV;
+		goto out;
+	}
+	ret = 0;
+out:
+	kfree(active_tp);
+	return ret;
+}
+#endif
+
 static int hyn_parse_dt(struct hyn_ts_data *ts_data)
 {
     int ret = 0;
@@ -756,6 +831,9 @@ static int hyn_ts_probe(struct spi_device *client)
     int ret = 0;
     u16 bus_type;
     struct hyn_ts_data *ts_data = 0;
+#if !defined(CONFIG_FB) && defined(CONFIG_DRM) && defined(CONFIG_DRM_PANEL)
+	struct drm_panel *panel = NULL;
+#endif
 
     HYN_ENTER();
     HYN_INFO(HYN_DRIVER_VERSION);
@@ -780,6 +858,22 @@ static int hyn_ts_probe(struct spi_device *client)
     }
     bus_type = BUS_SPI;
 #endif
+#if !defined(CONFIG_FB) && defined(CONFIG_DRM) && defined(CONFIG_DRM_PANEL)
+	/* nothing allocated yet, so a defer can return directly */
+	ret = hyn_check_dt(client->dev.of_node, &panel);
+	if (ret == -EPROBE_DEFER) {
+		HYN_INFO("panel not ready, defer probe");
+		return ret;
+	}
+	if (ret) {
+		if (!hyn_check_default_tp(client->dev.of_node, "qcom,touch-active"))
+			ret = -EPROBE_DEFER;
+		else
+			ret = -ENODEV;
+		HYN_INFO("panel check failed, ret=%d", ret);
+		return ret;
+	}
+#endif
     if(!IS_ERR_OR_NULL(hyn_data)){
         HYN_ERROR("other dev is insmode");
         return -ENOMEM;
@@ -797,6 +891,9 @@ static int hyn_ts_probe(struct spi_device *client)
     hyn_data = ts_data;
     ts_data->client = client;
     ts_data->dev = &client->dev;
+#if !defined(CONFIG_FB) && defined(CONFIG_DRM) && defined(CONFIG_DRM_PANEL)
+	ts_data->active_panel = panel;
+#endif
     dev_set_drvdata(ts_data->dev, ts_data);
 
     #if (I2C_USE_DMA==2)
