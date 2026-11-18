@@ -77,6 +77,8 @@ static unsigned char custom_touch_format[] = {
 #define RESET_ON_RESUME_DELAY_MS (100)
 #endif
 
+#define DEV_PROBE_DELAY_US (200)
+
 /* The delayed time when doing power mode switching */
 #define DEV_POWER_SWITCHING_DELAY_MS (100)
 
@@ -1328,39 +1330,6 @@ static int syna_dev_enter_lowpwr_sensing(struct syna_tcm *tcm)
 }
 #endif  /* end of LOW_POWER_MODE */
 #if defined(ENABLE_DISP_NOTIFIER)
-#if defined(USE_DRM_BRIDGE)
-/*
- * Put device into suspend state.
- * This function is supposed to be invoked through DRM_Bridge framework.
- *
- * param
- *    [ in] dev: pointer to device
- *
- * return
- *    0 or positive value in case of success, a negative value otherwise.
- */
-static int syna_dev_panel_suspend(struct device *dev)
-{
-	struct syna_tcm *tcm = dev_get_drvdata(dev);
-	return tcm->dev_suspend(dev);
-}
-/*
- * Resume from the suspend state.
- * This function is supposed to be invoked through DRM_Bridge framework.
- *
- * param
- *    [ in] dev: pointer to device
- *
- * return
- *    0 or positive value in case of success, a negative value otherwise.
- */
-static int syna_dev_panel_resume(struct device *dev)
-{
-	struct syna_tcm *tcm = dev_get_drvdata(dev);
-
-	return tcm->dev_resume(dev);
-}
-#endif
 #if defined(USE_FB)
 /*
  * Receive the early suspend event from the display.
@@ -1494,6 +1463,12 @@ static int syna_dev_resume(struct device *dev)
 	return 0;
 #endif
 
+	/* Restore reset GPIO as output before resuming the device.
+	 * Paired with the gpio_direction_input call in syna_dev_suspend().
+	 */
+	if (hw_if->ops_set_reset_gpio_input)
+		hw_if->ops_set_reset_gpio_input(false);
+
 #ifdef LOW_POWER_MODE
 	/* enter normal power mode */
 	retval = syna_dev_enter_normal_sensing(tcm);
@@ -1624,6 +1599,14 @@ static int syna_dev_suspend(struct device *dev)
 	tcm->pwr_state = PWR_OFF;
 #endif
 
+	/* Set reset GPIO as input during sleep state to reduce leakage.
+	 * This is done here (not in ops_power_on) so it is only called
+	 * during suspend, never during shutdown where pinctrl hardware
+	 * may already be inaccessible.
+	 */
+	if (hw_if->ops_set_reset_gpio_input)
+		hw_if->ops_set_reset_gpio_input(true);
+
 	LOGI("Device suspended (pwr_state:%d)\n", tcm->pwr_state);
 
 	return 0;
@@ -1635,6 +1618,23 @@ static void syna_dev_kref_release(struct kref *kref)
 	struct syna_tcm *tcm = container_of(kref, struct syna_tcm, dev_kref);
 
 	complete(&tcm->dev_released);
+}
+
+/*
+ * Work function to run syna_dev_resume() in the system workqueue context,
+ * so that the panel notifier (kthread) is not blocked.
+ *
+ * param
+ *    [ in] work: pointer to the resume work
+ *
+ * return
+ *    void.
+ */
+static void syna_dev_resume_work_func(struct work_struct *work)
+{
+	struct syna_tcm *tcm = container_of(work, struct syna_tcm, resume_work);
+
+	syna_dev_resume(&tcm->pdev->dev);
 }
 #endif
 
@@ -1680,13 +1680,15 @@ static void syna_panel_notifier_callback(enum panel_event_notifier_tag tag,
 	case DRM_PANEL_EVENT_UNBLANK:
 		if (!notification->notif_data.early_trigger) {
 			LOGD("DRM_PANEL_EVENT_UNBLANK\n");
-			syna_dev_resume(&tcm->pdev->dev);
+			schedule_work(&tcm->resume_work);
 		}
 		break;
 
 	case DRM_PANEL_EVENT_BLANK:
 		if (notification->notif_data.early_trigger) {
 			LOGD("DRM_PANEL_EVENT_BLANK (early_trigger)\n");
+			/* Make sure a pending resume does not run after suspend */
+			cancel_work_sync(&tcm->resume_work);
 			syna_dev_suspend(&tcm->pdev->dev);
 		}
 		break;
@@ -1769,6 +1771,10 @@ static int syna_ts_suspend_helper(void *data)
 	if (!tcm || !tcm->init_done)
 		return 0;
 
+#if defined(CONFIG_DRM)
+	/* Make sure a pending resume does not run after suspend */
+	cancel_work_sync(&tcm->resume_work);
+#endif
 	return syna_dev_suspend(&tcm->pdev->dev);
 }
 
@@ -1782,7 +1788,12 @@ static int syna_ts_resume_helper(void *data)
 	if (!tcm || !tcm->init_done)
 		return 0;
 
+#if defined(CONFIG_DRM)
+	schedule_work(&tcm->resume_work);
+	return 0;
+#else
 	return syna_dev_resume(&tcm->pdev->dev);
+#endif
 }
 
 /*
@@ -2203,7 +2214,7 @@ static int syna_dev_disconnect(struct syna_tcm *tcm)
 {
 	struct syna_hw_interface *hw_if = tcm->hw_if;
 
-	if (!tcm->is_connected) {
+	if (!tcm->is_connected && tcm->pwr_state == PWR_OFF) {
 		LOGI("%s already disconnected\n", PLATFORM_DRIVER_NAME);
 		return 0;
 	}
@@ -2237,8 +2248,7 @@ static int syna_dev_disconnect(struct syna_tcm *tcm)
 	tcm->input_dev_params.max_objects = 0;
 
 exit:
-	/* power off */
-	if (hw_if->ops_power_on)
+	if (hw_if->ops_power_on && tcm->pwr_state != PWR_OFF)
 		hw_if->ops_power_on(false);
 
 	tcm->pwr_state = PWR_OFF;
@@ -2417,6 +2427,8 @@ err_request_irq:
 #endif
 err_setup_input_dev:
 err_detect_dev:
+	if (hw_if->ops_power_on)
+		hw_if->ops_power_on(false);
 	return retval;
 }
 
@@ -2534,13 +2546,14 @@ static int syna_dev_probe(struct platform_device *pdev)
 
 	tcm = syna_pal_mem_alloc(1, sizeof(struct syna_tcm));
 	if (!tcm) {
-		if (++tcm_alloc_retry >= 3) {
+		if (++tcm_alloc_retry >= 5) {
 			LOGE("Fail to create the handle of syna_tcm, already retried %d times\n",
 				tcm_alloc_retry);
 			return -ENOMEM;
 		}
-		LOGW("Fail to create the handle of syna_tcm, try it later (%d/3)\n",
+		LOGW("Fail to create the handle of syna_tcm, try it later (%d/5)\n",
 			tcm_alloc_retry);
+		syna_pal_sleep_us(DEV_PROBE_DELAY_US);
 		return -EPROBE_DEFER;
 	}
 	tcm_alloc_retry = 0;
@@ -2566,6 +2579,7 @@ static int syna_dev_probe(struct platform_device *pdev)
 #if defined(CONFIG_DRM)
 	kref_init(&tcm->dev_kref);
 	init_completion(&tcm->dev_released);
+	INIT_WORK(&tcm->resume_work, syna_dev_resume_work_func);
 #endif
 
 	/* allocate the TouchComm device handle */
@@ -2783,6 +2797,10 @@ static int syna_dev_remove(struct platform_device *pdev)
 		mutex_destroy(&tcm->tui_transition_lock);
 	}
 
+#if defined(CONFIG_DRM)
+	cancel_work_sync(&tcm->resume_work);
+#endif
+
 #if defined(ENABLE_DISP_NOTIFIER)
 #if defined(USE_DRM_BRIDGE)
 		syna_dev_unregister_panel(&tcm->panel_bridge);
@@ -2797,6 +2815,10 @@ static int syna_dev_remove(struct platform_device *pdev)
 	/* remove the cdev and sysfs nodes */
 	syna_cdev_remove(tcm);
 
+	/* Prevent ops_power_on from being called during disconnect/shutdown.
+	 * gpio_direction_input has been moved out of ops_power_on, so this
+	 * no longer risks a pinctrl crash, but is kept as a safety guard.
+	 */
 	if (tcm->hw_if)
 		tcm->hw_if->ops_power_on = NULL;
 
@@ -2839,25 +2861,9 @@ static void syna_dev_shutdown(struct platform_device *pdev)
 }
 
 /* Definitions of TouchComm platform device */
-#ifdef CONFIG_PM
-static const struct dev_pm_ops syna_dev_pm_ops = {
-#if defined(USE_DRM_BRIDGE)
-	.suspend = syna_dev_panel_suspend,
-	.resume = syna_dev_panel_resume,
-#elif defined(ENABLE_DISP_NOTIFIER)
-#else
-	.suspend = syna_dev_suspend,
-	.resume = syna_dev_resume,
-#endif
-};
-#endif
-
 static struct platform_driver syna_dev_driver = {
 	.driver = {
 		.name = PLATFORM_DRIVER_NAME,
-#ifdef CONFIG_PM
-		.pm = &syna_dev_pm_ops,
-#endif
 	},
 	.probe = syna_dev_probe,
 	.remove = syna_dev_remove,
