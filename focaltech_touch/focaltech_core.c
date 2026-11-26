@@ -3329,7 +3329,7 @@ static void fts_ts_fill_qts_vendor_data(struct qts_vendor_data *qts_vendor_data,
 
 	qts_vendor_data->vendor_data = ts_data;
 	qts_vendor_data->schedule_suspend = false;
-	qts_vendor_data->schedule_resume = true;
+	qts_vendor_data->schedule_resume = false;
 	qts_vendor_data->qts_vendor_ops.suspend = fts_ts_suspend_helper;
 	qts_vendor_data->qts_vendor_ops.resume = fts_ts_resume_helper;
 	qts_vendor_data->qts_vendor_ops.enable_touch_irq = fts_ts_enable_touch_irq;
