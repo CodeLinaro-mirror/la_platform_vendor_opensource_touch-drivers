@@ -1847,6 +1847,9 @@ int qts_client_register(struct qts_vendor_data *qts_vendor_data)
 	struct device_node *dp;
 	int rc = 0;
 
+	if (!qts_vendor_data)
+		return -EINVAL;
+
 	if (!qts_data_entries) {
 		pr_debug("QTS client register\n");
 		qts_data_entries = kzalloc(sizeof(*qts_data_entries), GFP_KERNEL);
@@ -1864,10 +1867,19 @@ int qts_client_register(struct qts_vendor_data *qts_vendor_data)
 
 	mutex_lock(&qts_data_entries->qts_data_entries_lock);
 
-	if (qts_vendor_data->bus_type == QTS_BUS_TYPE_I2C)
+	if (qts_vendor_data->bus_type == QTS_BUS_TYPE_I2C) {
+		if (!qts_vendor_data->client) {
+			rc = -EINVAL;
+			goto qts_register_end;
+		}
 		dp = qts_vendor_data->client->dev.of_node;
-	else
+	} else {
+		if (!qts_vendor_data->spi) {
+			rc = -EINVAL;
+			goto qts_register_end;
+		}
 		dp = qts_vendor_data->spi->dev.of_node;
+	}
 
 	rc = qts_ts_check_dt(dp);
 	if (rc) {

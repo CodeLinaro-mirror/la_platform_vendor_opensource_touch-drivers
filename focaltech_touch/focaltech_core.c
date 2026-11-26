@@ -1901,6 +1901,10 @@ static int fts_read_parse_touchdata(struct fts_ts_data *data)
 		events[i].id = buf[FTS_TOUCH_ID_POS + base] >> 4;
 		events[i].area = buf[FTS_TOUCH_AREA_POS + base] >> 4;
 		events[i].p =  buf[FTS_TOUCH_PRE_POS + base];
+		if (EVENT_DOWN(events[i].flag)) {
+			pr_err("report: id[%d], x %d, y %d, w %d\n",
+				events[i].id, events[i].x, events[i].y, events[i].area);
+		}
 
 		if (EVENT_DOWN(events[i].flag) && (data->point_num == 0)) {
 			FTS_INFO("abnormal touch data from fw");
@@ -2782,7 +2786,7 @@ static int fts_ts_probe_entry(struct fts_ts_data *ts_data)
 	int ret = 0;
 	struct device_node *dp = ts_data->dev->of_node;
 	int pdata_size = sizeof(struct fts_ts_platform_data);
-	struct qts_vendor_data qts_vendor_data;
+	struct qts_vendor_data qts_vendor_data = { 0 };
 	bool qts_en = false;
 
 	FTS_FUNC_ENTER();
@@ -3325,6 +3329,10 @@ static void fts_ts_fill_qts_vendor_data(struct qts_vendor_data *qts_vendor_data,
 		qts_vendor_data->client = ts_data->client;
 		qts_vendor_data->spi = NULL;
 		qts_vendor_data->bus_type = QTS_BUS_TYPE_I2C;
+	} else {
+		qts_vendor_data->client = NULL;
+		qts_vendor_data->spi = ts_data->spi;
+		qts_vendor_data->bus_type = QTS_BUS_TYPE_SPI_V2;
 	}
 
 	qts_vendor_data->vendor_data = ts_data;
