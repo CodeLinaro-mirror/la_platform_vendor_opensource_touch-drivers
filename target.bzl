@@ -23,7 +23,7 @@ def define_shikra(t,v):
         ],
 )
 
-def define_shikra_tiny_32go(t,v):
+def define_shikra_tiny(t,v):
     define_target_variant_modules(
         target = t,
         variant = v,
@@ -223,6 +223,7 @@ def define_art(t,v):
             "goodix_ts2",
             "st_fts",
             "synaptics_tcm2_ts",
+            "hynitron_touch",
             "qts"
         ],
         config_options = [
@@ -236,6 +237,7 @@ def define_art(t,v):
             "CONFIG_TOUCHSCREEN_ST",
             "CONFIG_QTS_ENABLE",
             "CONFIG_TOUCHSCREEN_SYNAPTICS_TCM2",
+            "CONFIG_TOUCHSCREEN_HYNITRON",
             "CONFIG_TOUCHSCREEN_DUMMY"
         ],
 )
@@ -511,8 +513,8 @@ def define_touch_target():
             define_artvm(t, v)
         elif t == "art16k":
             define_art(t, v)
-        elif t == "shikra_tiny_32go":
-            define_shikra_tiny_32go(t, v)
+        elif t == "shikra_tiny":
+            define_shikra_tiny(t, v)
         elif t == "shikra_64go":
             define_shikra_64go(t, v)
         elif t == "shikra":
