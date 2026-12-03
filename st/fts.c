@@ -4606,9 +4606,11 @@ skip_to_power_gpio_setup:
 
 	info->wakesrc = wakeup_source_register(info->dev, "fts_tp");
 
+	/* st_irq_handler() always takes this lock, even without qts */
+	mutex_init(&info->tui_transition_lock);
+
 	qts_en = of_property_read_bool(dp, "st,qts_en");
 	if (qts_en) {
-		mutex_init(&info->tui_transition_lock);
 		st_ts_fill_qts_vendor_data(&qts_vendor_data, info);
 
 		retval = qts_client_register(&qts_vendor_data);
