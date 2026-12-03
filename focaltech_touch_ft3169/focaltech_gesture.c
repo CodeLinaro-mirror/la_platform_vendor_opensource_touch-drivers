@@ -267,7 +267,7 @@ static void fts_gesture_report(struct input_dev *input_dev, int gesture_id)
         gesture = KEY_GESTURE_DOWN;
         break;
     case GESTURE_DOUBLECLICK:
-        gesture = KEY_GESTURE_U;
+        gesture = KEY_POWER;
         break;
     case GESTURE_O:
         gesture = KEY_GESTURE_O;
@@ -486,7 +486,7 @@ int fts_gesture_init(struct fts_ts_data *ts_data)
 
     memset(&fts_gesture_data, 0, sizeof(struct fts_gesture_st));
     ts_data->gesture_bmode = GESTURE_BM_REG;
-    ts_data->gesture_support = DISABLE;
+    ts_data->gesture_support = ENABLE;
 
     if (ts_data->bus_type == BUS_TYPE_SPI) {
         if ((ts_data->ic_info.ids.type <= 0x25)
